@@ -1,0 +1,382 @@
+-- Forsaken Ultra Sweaty Killer Bot v5.0 - All Lobbies Domination  
+-- Combines all previous versions with pro/noob/superior lobby adaptation
+
+local Players = game:GetService("Players")  
+local RunService = game:GetService("RunService")  
+local PathfindingService = game:GetService("PathfindingService")  
+local UserInputService = game:GetService("UserInputService")  
+local TeleportService = game:GetService("TeleportService")
+
+local LocalPlayer = Players.LocalPlayer  
+local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()  
+local Humanoid = Character:WaitForChild("Humanoid")  
+local RootPart = Character:WaitForChild("HumanoidRootPart")
+
+-- Bot state  
+local BotEnabled = false  
+local GUIEnabled = true  
+local DetectionRange = 100  
+local TargetLock = nil  
+local BotMode = "Aggressive"  -- Adaptive mode per lobby type  
+local SweatIntensity = 10  -- 1-10 scale
+
+-- Forsaken Wiki survivor detection  
+local SurvivorTag = "Survivor"  
+local SprintKey = Enum.KeyCode.LeftControl
+
+-- Forsaken Wiki Abilities per Killer  
+local ForsakenWikiAbilities = {  
+["Slasher"] = "GashingWound",  
+["SlasherSprint"] = "RagingPace",  
+["Coolkid"] = "WalkspeedOverride",  
+["JohnDoe"] = "M1",  
+["Noli"] = "Nova",  
+["Sixer"] = "DemonicPursuit",  
+["1x1x1x1"] = "MassInfection",  
+["Nosferatu"] = "M1"  
+}
+
+-- Adaptive settings for lobby types  
+local LobbySettings = {  
+["Pro"] = {SprintThreshold = 25, DodgeRange = 7, M1Range = 7, CornerBoost = 2.0},  
+["Noob"] = {SprintThreshold = 40, DodgeRange = 5, M1Range = 10, CornerBoost = 1.5},  
+["Superior"] = {SprintThreshold = 20, DodgeRange = 6, M1Range = 6, CornerBoost = 2.2},  
+["Coordinated"] = {SprintThreshold = 15, DodgeRange = 8, M1Range = 5, CornerBoost = 2.5}  
+}
+
+local SprintThreshold = LobbySettings["Pro"].SprintThreshold  
+local CornerCutBoost = LobbySettings["Pro"].CornerBoost  
+local DodgeRange = LobbySettings["Pro"].DodgeRange  
+local M1Range = LobbySettings["Pro"].M1Range  
+local PathfindingRefresh = 0.3  -- faster pathing in fast lobbies
+
+-- Pathfinding  
+local Path = nil  
+local Waypoints = {}  
+local CurrentWaypoint = 1  
+local LastPathUpdate = 0
+
+-- GUI (neon purple)  
+local ScreenGui = Instance.new("ScreenGui")  
+ScreenGui.Name = "UltraSweatyBotGUI"  
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local MainFrame = Instance.new("Frame")  
+MainFrame.Size = UDim2.new(0.25, 0, 0.15, 0)  
+MainFrame.Position = UDim2.new(0.75, 0, 0.05, 0)  
+MainFrame.BackgroundColor3 = Color3.fromRGB(255, 0, 255)  
+MainFrame.BorderSizePixel = 2  
+MainFrame.BorderColor3 = Color3.new(1, 1, 1)  
+MainFrame.Visible = GUIEnabled  
+MainFrame.Parent = ScreenGui
+
+local Title = Instance.new("TextLabel")  
+Title.Size = UDim2.new(1, 0, 0.3, 0)  
+Title.Position = UDim2.new(0, 0, 0, 0)  
+Title.Text = "DOMINATION BOT v5"  
+Title.TextColor3 = Color3.new(1, 1, 1)  
+Title.BackgroundTransparency = 1  
+Title.Font = Enum.Font.GothamBold  
+Title.Parent = MainFrame
+
+local ToggleButton = Instance.new("TextButton")  
+ToggleButton.Size = UDim2.new(1, 0, 0.3, 0)  
+ToggleButton.Position = UDim2.new(0, 0, 0.3, 0)  
+ToggleButton.Text = "Toggle: OFF"  
+ToggleButton.TextColor3 = Color3.new(1, 1, 1)  
+ToggleButton.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)  
+ToggleButton.Parent = MainFrame
+
+local HideGUIButton = Instance.new("TextButton")  
+HideGUIButton.Size = UDim2.new(1, 0, 0.3, 0)  
+HideGUIButton.Position = UDim2.new(0, 0, 0.6, 0)  
+HideGUIButton.Text = "Hide GUI"  
+HideGUIButton.TextColor3 = Color3.new(1, 1, 1)  
+HideGUIButton.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)  
+HideGUIButton.Parent = MainFrame
+
+local PlusButton = Instance.new("TextButton")  
+PlusButton.Size = UDim2.new(0.05, 0, 0.05, 0)  
+PlusButton.Position = UDim2.new(0.475, 0, 0, 0)  
+PlusButton.Text = "+"  
+PlusButton.TextColor3 = Color3.new(1, 1, 1)  
+PlusButton.BackgroundColor3 = Color3.new(255, 0, 255)  
+PlusButton.Visible = false  
+PlusButton.Parent = ScreenGui
+
+ToggleButton.MouseButton1Click:Connect(function()  
+BotEnabled = not BotEnabled  
+ToggleButton.Text = BotEnabled and "Toggle: ON" or "Toggle: OFF"  
+if BotEnabled then StartBot() else StopBot() end  
+end)
+
+HideGUIButton.MouseButton1Click:Connect(function()  
+MainFrame.Visible = false  
+GUIEnabled = false  
+PlusButton.Visible = true  
+end)
+
+PlusButton.MouseButton1Click:Connect(function()  
+MainFrame.Visible = true  
+GUIEnabled = true  
+PlusButton.Visible = false  
+end)
+
+function IsSurvivor(player)  
+if player.Character then  
+if player.Character:FindFirstChild(SurvivorTag) then return true end  
+if player.Team and player.Team.Name == "Survivor" then return true end  
+end  
+return false  
+end
+
+function AnalyzeLobby()  
+local Survivors = {}  
+local TotalSurvivors = 0  
+local AvgHealth = 0  
+for _, player in pairs(Players:GetPlayers()) do  
+if player ~= LocalPlayer and IsSurvivor(player) then  
+TotalSurvivors = TotalSurvivors + 1  
+Survivors[TotalSurvivors] = player  
+local hum = player.Character:FindFirstChild("Humanoid")  
+if hum then AvgHealth = AvgHealth + hum.Health end  
+end  
+end  
+AvgHealth = AvgHealth / TotalSurvivors
+
+-- Determine lobby type  
+if TotalSurvivors <=2 then  
+BotMode = "Noob"  
+elseif AvgHealth <40 then  
+BotMode = "Pro"  
+elseif TotalSurvivors >=4 then  
+BotMode = "Coordinated"  
+else  
+BotMode = "Superior"  
+end
+
+-- Apply lobby-specific tuning  
+local settings = LobbySettings[BotMode]  
+SprintThreshold = settings.SprintThreshold  
+CornerCutBoost = settings.CornerBoost  
+DodgeRange = settings.DodgeRange  
+M1Range = settings.M1Range  
+SweatIntensity = BotMode == "Coordinated" ? 10 : BotMode == "Pro" ? 9 : 8  
+end
+
+function FindNearestSurvivor()  
+local nearest = nil  
+local minDistance = math.huge  
+for _, player in pairs(Players:GetPlayers()) do  
+if player ~= LocalPlayer and IsSurvivor(player) then  
+local survRoot = player.Character:FindFirstChild("HumanoidRootPart")  
+if survRoot then  
+local dist = (RootPart.Position - survRoot.Position).Magnitude  
+if dist < minDistance and dist <= DetectionRange then  
+minDistance = dist  
+nearest = player.Character  
+TargetLock = player  
+end  
+end  
+end  
+end  
+return nearest  
+end
+
+function AvoidCollision()  
+local rayDirection = RootPart.CFrame.LookVector * 8  
+local raycastResult = workspace:Raycast(RootPart.Position, rayDirection, {  
+FilterType = Enum.RaycastFilterType.Blacklist,  
+FilterDescendantsInstances = {Character}  
+})  
+if raycastResult then  
+local turnAngle = math.random(-60, 60)  
+local newCFrame = RootPart.CFrame * CFrame.Angles(0, math.rad(turnAngle), 0)  
+Humanoid:MoveTo(RootPart.Position + newCFrame.LookVector * 6)  
+end  
+end
+
+function ComputePathToTarget(targetRootPart)  
+if targetRootPart and LastPathUpdate + PathfindingRefresh < time() then  
+Path = PathfindingService:CreatePath({  
+AgentRadius = 2,  
+AgentHeight = 5,  
+AgentCanJump = true,  
+AgentCanClimb = true  
+})  
+Path:ComputeAsync(RootPart.Position, targetRootPart.Position)  
+Waypoints = Path:GetWaypoints()  
+CurrentWaypoint = 1  
+LastPathUpdate = time()  
+end  
+end
+
+function FollowPath()  
+if Path and Waypoints and CurrentWaypoint <= #Waypoints then  
+local nextWaypoint = Waypoints[CurrentWaypoint]  
+Humanoid:MoveTo(nextWaypoint.Position)  
+if (RootPart.Position - nextWaypoint.Position).Magnitude < 4 then  
+CurrentWaypoint = CurrentWaypoint + 1  
+end  
+if nextWay2.Waypoint.Action == Enum.PathWaypointAction.Turn then  
+Humanoid.WalkSpeed = Humanoid.WalkSpeed * CornerCutBoost  
+else  
+Humanoid.WalkSpeed = 35 + SweatIntensity  
+end  
+end  
+end
+
+function DodgeStun()  
+local target = FindNearestSurvivor()  
+if target then  
+local targetRoot = target:FindFirstChild("HumanoidRootPart")  
+if targetRoot and (RootPart.Position - targetRoot.Position).Magnitude <= DodgeRange then  
+local dodgeVector = Vector3.new(math.random(-12, 12), 0, math.random(-12, 12))  
+Humanoid:MoveTo(RootPart.Position + dodgeVector)  
+end  
+end  
+end
+
+function WikiStaminaManagement()  
+if LocalPlayer.Name == "Slasher" then  
+if Humanoid.WalkSpeed < 25 then  
+FireAbility(ForsakenWikiAbilities["SlasherSprint"])  
+else  
+Humanoid.WalkSpeed = 40 + SweatIntensity  
+end  
+elseif LocalPlayer.Name == "Coolkid" then  
+if Humanoid.WalkSpeed < 30 then  
+FireAbility(ForsakenWikiAbilities["Coolkid"])  
+else  
+Humanoid.WalkSpeed = 38 + SweatIntensity  
+end  
+else  
+if Humanoid.WalkSpeed >= SprintThreshold then  
+Humanoid.WalkSpeed = 45 + SweatIntensity  
+end  
+end  
+end
+
+function FireAbility(abilityName)  
+local abilitiesFolder = game:GetService("ReplicatedStorage"):FindFirstChild("Abilities")  
+if abilitiesFolder then  
+local abilityRemote = abilitiesFolder:FindFirstChild(abilityName)  
+if abilityRemote and abilityRemote:IsA("RemoteEvent") then  
+abilityRemote:FireServer()  
+return true  
+end  
+end  
+local attackFolder = game:GetService("ReplicatedStorage"):FindFirstChild("Attacks")  
+if attackFolder then  
+local attackRemote = attackFolder:FindFirstChild(abilityName)  
+if attackRemote and attackRemote:IsA("RemoteEvent") then  
+attackRemote:FireServer()  
+end  
+end  
+end
+
+function WikiPunishMistakes()  
+local target = FindNearestSurvivor()  
+if target then  
+local targetHum = target:FindFirstChild("Humanoid")  
+if targetHum and targetHum.WalkSpeed < 2 then  
+local killer = LocalPlayer.Name  
+local punishAbility = ForsakenWikiAbilities[killer] or ForsakenWikiAbilities["M1"]  
+if punishAbility then FireAbility(punishAbility) end  
+end  
+if killer == "Sixer" and targetHum and targetHum.Health <= 50 then  
+FireAbility("DemonicPursuit")  
+end  
+if killer == "1x1x1x1" and targetHum and targetHum.Health <= 30 then  
+FireAbility("MassInfection")  
+end  
+end  
+end
+
+function SprintAuto()  
+if game:GetService("UserInputService"):IsKeyDown(SprintKey) then  
+Humanoid.WalkSpeed = 40 + SweatIntensity  
+elseif Humanoid.WalkSpeed > SprintThreshold then  
+Humanoid.WalkSpeed = 28  
+end  
+end
+
+function WikiAutoM1()  
+local target = FindNearestSurvivor()  
+if target then  
+local targetRoot = target:FindFirstChild("HumanoidRootPart")  
+if targetRoot and (RootPart.Position - targetRoot.Position).Magnitude <= M1Range then  
+local M1Remote = game:GetService("ReplicatedStorage"):FindFirstChild("AttackM1")  
+if M1Remote and M1Remote:IsA("RemoteEvent") then  
+M1Remote:FireServer()  
+else  
+FireAbility("M1")  
+end  
+end  
+end  
+end
+
+function AdaptToCoordinatedTeams()  
+if BotMode == "Coordinated" then  
+-- Multi-target switching  
+local survivors = {}  
+for _, player in pairs(Players:GetPlayers()) do  
+if player ~= LocalPlayer and IsSurvivor(player) then  
+local survRoot = player.Character:FindFirstChild("HumanoidRootPart")  
+if survRoot then  
+local dist = (RootPart.Position - survRoot.Position).Magnitude  
+if dist <= DetectionRange then  
+table.insert(survivors, player.Character)  
+end  
+end  
+end  
+end  
+if #survivors >1 then  
+TargetLock = survivors[math.random(1, #survivors)]  
+end  
+end  
+end
+
+function AntiStunPredict()  
+if BotMode == "Pro" or BotMode == "Coordinated" then  
+local target = FindNearestSurvivor()  
+if target then  
+local targetHum = target:FindFirstChild("Humanoid")  
+if targetHum and targetHum.WalkSpeed ==0 then  
+local evadeVector = Vector3.new(math.random(-15, 15), 0, math.random(-15, 15))  
+Humanoid:MoveTo(RootPart.Position + evadeVector)  
+end  
+end  
+end  
+end
+
+function StartBot()  
+AnalyzeLobby()  
+while BotEnabled and RunService.Heartbeat:Wait() do  
+AdaptToCoordinatedTeams()  
+AntiStunPredict()  
+local nearestSurvivor = FindNearestSurvivor()  
+if nearestSurvivor then  
+ComputePathToTarget(nearestSurvivor.HumanoidRootPart)  
+FollowPath()  
+AvoidCollision()  
+DodgeStun()  
+SprintAuto()  
+WikiStaminaManagement()  
+WikiPunishMistakes()  
+WikiAutoM1()  
+else  
+Humanoid.WalkSpeed = 20  
+end  
+end  
+end
+
+function StopBot()  
+Path = nil  
+Waypoints = {}  
+CurrentWaypoint = 1  
+LastPathUpdate = 0  
+TargetLock = nil  
+end
+
+StartBot()  
